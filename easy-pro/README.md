@@ -26,6 +26,7 @@ Esta solução faz a ponte: lê o protocolo proprietário em Python e expõe os 
 | Código Ragtech | 4162 (NEP 1200 USB) |
 | USB ID | `04d8:000a` (CDC ACM — Microchip) |
 | Baudrate | 2560 |
+| Entrada / saída (etiqueta) | 115/127/220V automática / 115V |
 | Tensão de rede testada | 220V (Criciúma/SC) |
 | Host | Dell OptiPlex 5050 SFF — Proxmox VE |
 
@@ -84,6 +85,8 @@ Esta solução faz a ponte: lê o protocolo proprietário em Python e expõe os 
 ├── scripts/
 │   ├── install.sh                 # Instalador automatizado
 │   └── proxmox-graceful-shutdown.sh # Desliga VMs/LXCs antes do host
+├── tests/
+│   └── test_ragtech_nut.py        # Testes com frames reais (sem hardware)
 └── docs/
     └── protocol.md                # Engenharia reversa do protocolo
 ```
@@ -168,16 +171,19 @@ Saída esperada:
 ```
 battery.charge: 100
 battery.charge.low: 20
+battery.voltage: 13.3
+battery.voltage.nominal: 12
 device.mfr: Ragtech
 device.model: NEP 1200 USB-TI BL (4162)
 input.voltage: 224
 input.voltage.nominal: 220
-output.voltage: 223
+output.voltage: 117
+output.voltage.nominal: 115
 ups.load: 9
 ups.mfr: Ragtech
 ups.model: Easy Pro 1200VA
 ups.status: OL
-ups.temperature: 25
+ups.temperature: 49
 ```
 
 ---
@@ -238,9 +244,21 @@ ls -la /var/lib/nut/ragtech.dev
 chown nut:nut /var/lib/nut/ragtech.dev
 ```
 
-### Frame inválido / header diferente de `0xaa21`
+### `Communications with UPS ragtech@localhost lost`
 
-Modelos diferentes de Ragtech podem usar headers diferentes (visto: `aa01` em alguns NEP 1200s). Edite `src/ragtech-nut.py` na função `parse_frame` para aceitar o seu header.
+Depois de 60s sem leitura válida (`--stale-after`), o bridge apaga o `ragtech.dev`. É proposital: o `dummy-ups` não verifica a idade do arquivo e continuaria informando o último estado, inclusive `OL` durante uma queda de energia. O `dummy-ups` encerra sem o arquivo e o systemd o reinicia até a leitura voltar.
+
+```bash
+journalctl -u ragtech-nut.service -n 50
+```
+
+> Se a comunicação se perder **com o nobreak em bateria**, o `upsmon` trata a situação como crítica após `DEADTIME` e desliga o host. Evite reiniciar o `ragtech-nut.service` durante uma queda.
+
+### `Modelo N inesperado`
+
+O byte 27 do frame informa o modelo, e o bridge só aceita o `6` (EASY 1200 TI). Para outro modelo da família 10 do `devices.xml`, ajuste `EXPECTED_MODEL` e as constantes de calibração em `src/ragtech-nut.py`.
+
+O segundo byte do frame (`0x21`, `0x61`, `0x09`...) não identifica o modelo: são opções do nobreak e o valor muda durante o uso.
 
 ---
 
@@ -251,6 +269,7 @@ Os valores de calibração foram validados no Easy Pro 1200VA bivolt em rede 220
 | Variável | Onde alterar | Como calibrar |
 |---|---|---|
 | `INPUT_FACTOR` | `src/ragtech-nut.py` | `tensão_real / data[12]` |
+| `OUTPUT_FACTOR` | `src/ragtech-nut.py` | `tensão_real_na_saída / data[30]` (valor atual vem do `devices.xml`) |
 | `INPUT_NOMINAL` | `src/ragtech-nut.py` | 115 ou 220 conforme rede |
 
 Use `--once --debug` para ver o frame bruto e ajustar.
@@ -260,6 +279,7 @@ Use `--once --debug` para ver o frame bruto e ajustar.
 ## Limitações conhecidas
 
 - **`ups.load`** é aproximado e pode estar em VA% em vez de W%. Testes empíricos sugerem precisão de ±5%.
+- **`output.voltage`** usa o fator do `devices.xml`. A saída nominal de 115V consta na etiqueta, mas o fator não foi calibrado com multímetro.
 - **Sem suporte a comandos de controle** — bridge é read-only. Não envia shutdown ao nobreak (apenas desliga o host).
 - **Apenas 1 frame de protocolo decodificado** — o protocolo Ragtech tem outros comandos não explorados.
 

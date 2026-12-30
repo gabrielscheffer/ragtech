@@ -28,15 +28,11 @@ Outros baudrates aceitos pelo Supervise (não testados aqui): 2400, 2048.
 AA 04 00 80 1E 9E
 ```
 
-Resposta: frame de **31 bytes**. O segundo byte (`data[1]`) varia conforme o estado do UPS — todos os frames usam o mesmo layout de offsets.
+O comando lê `0x1E` (30) registradores a partir do endereço `0x0080`; o último byte é a soma de endereço e tamanho (`00+80+1E = 9E`).
 
-| Segundo byte | Estado observado |
-|---|---|
-| `0x21` | Operação normal (OL / OB) |
-| `0x61` | Descarga/carga intensa |
-| `0x09` | Carga após descarga total (bateria <20%) |
+Resposta: frame de **31 bytes**: o sync `AA` seguido dos 30 registradores. Logo, o byte N (N ≥ 1) é o registrador `0x7F + N`, e o mapa oficial é o da **família 10** (`NEP/TORO/INNERGIE/ONEUP`) do [`devices.xml`](../../devices.xml).
 
-> Modelos diferentes podem retornar `aa01`. Ex: alguns NEP 1200s.
+> O segundo byte **não é cabeçalho**. É o registrador `0x80`, com opções do nobreak (bit 0 = `F_AUTOSTART`, bit 2 = `F_ICBATTERY`, bit 7 = `F_LINESENS`). Já foram vistos `0x21`, `0x61` e `0x09` no mesmo aparelho. Versões antigas do bridge descartavam frames por causa dele.
 
 ---
 
@@ -50,23 +46,27 @@ aa 21 00 0c 00 00 be f3 ff 00 08 c6 d3 03 02 35 f8 00 00 01 82 c2 01 9c 19 00 d3
 
 ### Tabela de offsets
 
-| Offset | Hex | Tipo | Significado | Fórmula | Validação |
-|---|---|---|---|---|---|
-| 0 | `aa` | byte | Sync byte | constante | ✅ |
-| 1 | `21` | byte | Family ID? | constante para este modelo | ✅ |
-| 2-7 | varia | bytes | Header / metadados | desconhecido | — |
-| 8 | `ff` | byte | `battery.charge` (%) | `byte * 0.393` | ✅ 255→100% |
-| 9-11 | varia | bytes | Desconhecido | — | — |
-| 12 | `d3` | byte | `input.voltage` (V) | `byte * INPUT_FACTOR` | ✅ 211→225V |
-| 13 | varia | byte | Desconhecido | — | — |
-| 14 | `02` | byte | `ups.load` (%) | `byte` (aprox) | ⚠️ idle=2, com 37W=9 |
-| 15 | varia | byte | Desconhecido | — | — |
-| 16-23 | varia | bytes | Desconhecido | — | — |
-| 24 | `19` | byte | `ups.temperature` (°C) | `byte` direto | ✅ 25→25°C |
-| 25-27 | varia | bytes | Desconhecido | — | — |
-| 28 | varia | byte | Desconhecido | — | — |
-| 29 | `07` | byte | **Status flags** | bitfield | ✅ |
-| 30 | `d3` | byte | `output.voltage` (V) | `byte * INPUT_FACTOR` | ✅ |
+| Offset | Registrador | Nome no `devices.xml` | Métrica | Fórmula |
+|---|---|---|---|---|
+| 0 | — | — | Sync byte (`AA`) | constante |
+| 1 | `0x80` | `F_AUTOSTART`, `F_ICBATTERY`, `F_LINESENS` | Opções do nobreak | bitfield |
+| 8 | `0x87` | `V_CBATTERY` | `battery.charge` (%) | `byte * 0.393` |
+| 11 | `0x8A` | `V_VBATTERY` | `battery.voltage` (V) | `byte * 0.067` |
+| 12 | `0x8B` | `V_VINPUT` | `input.voltage` (V) | `byte * INPUT_FACTOR` |
+| 13 | `0x8C` | `V_IOUTPUT` | Corrente de saída | exige `V_IOUTCALIB` (`0xF3`) |
+| 14 | `0x8D` | `V_POUTPUT` | `ups.load` (%) | `byte` |
+| 15 | `0x8E` | `V_TEMPER` | `ups.temperature` (°C) | `byte` |
+| 17 | `0x90` | flags de operação | `ups.status` | bitfield |
+| 18 | `0x91` | flags de falha | `ups.status` | bitfield |
+| 19 | `0x92` | `F_SYNCIN` e outras | não usado | bitfield |
+| 24 | `0x97` | `V_FOUTPUT` | Frequência de saída | exige `0x202` e `0x203` |
+| 25 | `0x98` | `V_SHUTDOWNTIMER` | não usado | — |
+| 27 | `0x9A` | `V_MODEL` | Modelo (`6` = EASY 1200 TI) | `byte` |
+| 28 | `0x9B` | `V_VERSION` | Versão do firmware | `byte * 0.1` |
+| 29 | `0x9C` | não mapeado | Carregando (bit 4) | empírico |
+| 30 | `0x9D` | `V_VOUTPUT` | `output.voltage` (V) | `byte * OUTPUT_FACTOR` |
+
+> **Temperatura:** até a versão 1.0.0 o bridge lia o byte 24, que é a frequência. Nos testes abaixo ele cai de 25 para 22 ao entrar em bateria e fica parado, enquanto o byte 15 sobe de 58 para 65 em 5 minutos de descarga.
 
 ### Calibração
 
@@ -75,43 +75,53 @@ INPUT_FACTOR = 1.0664  # = 225V_real / 211_byte
 ```
 
 Validado com multímetro: tomada em 225V → byte 12 = `0xd3` (211).
-Saída em modo OL ≈ entrada (regulação de ±2%).
-Saída em modo OB mantida pela bateria em ~221V.
+O fator oficial é `1.06`; o valor medido foi mantido.
 
-### Status flags (offset 29)
+```python
+OUTPUT_FACTOR = 0.555  # devices.xml, modelos TI (saída 115V)
+```
 
-Bitfield de 8 bits com 2 bits identificados:
+A etiqueta do aparelho (4162, NEP 1200s USB-TI) confirma a saída nominal de 115V; o fator em si não foi calibrado com multímetro. Os modelos M2 (saída 220V) usam `1.03`.
 
-| Bit | Mask | Significado |
+### Status flags
+
+**Offset 17 (`0x90`)**
+
+| Bit | Nome | Uso no bridge |
 |---|---|---|
-| 4 | `0x10` | `CHARGING` — carregando bateria |
-| 5 | `0x20` | `BATTERY_ACTIVE` — bateria no circuito |
+| 0 | `F_NOBAT` | `RB` |
+| 1 | `F_OLDBAT` | `RB` |
+| 2 | `F_OPCHECKUP` | — |
+| 3 | `F_NOVINPUT` | — |
+| 4 | `F_LOVINPUT` | — |
+| 5 | `F_HIVINPUT` | — |
+| 6 | `F_OPBATTERY` | `OB DISCHRG` |
+| 7 | `F_HIPOUTPUT` | — |
 
-**Interpretação combinada (validada experimentalmente):**
+**Offset 18 (`0x91`)**
 
-| bit5 | bit4 | Estado NUT | Observação |
-|---|---|---|---|
-| 0 | 0 | `OL` | Rede presente, bateria 100% |
-| 1 | 0 | `OB DISCHRG` | Sem rede, alimentando pela bateria |
-| 1 | 1 | `OL CHRG` | Rede presente, carregando bateria |
+| Bit | Nome | Uso no bridge |
+|---|---|---|
+| 0 | `F_LOBATTERY` | `LB` (se em bateria) |
+| 1 | `F_FOVERTEMP` | — |
+| 2 | `F_FENDBATTERY` | `LB` (se em bateria) |
+| 3 | `F_FOVERLOAD` | — |
+| 4 | `F_FABNORMALVOUT` | — |
+| 5 | `F_FABNORMALVBAT` | — |
+| 6 | `F_FINVERTER` | — |
+| 7 | `F_FSHORTCIRCUIT` | — |
 
-> **Nota:** bit5 sozinho não significa "sem rede" — ele também é setado durante carga. A detecção de OB usa `input.voltage < 187V` como fonte primária, pois o firmware zera bit5 após alguns minutos em bateria.
+Em bateria, o offset 17 vale `0x48` (`F_NOVINPUT` + `F_OPBATTERY`), com `0x40` na primeira leitura após a queda; com rede, vale `0x00`. Conferido em queda real em 30/12/2026, em todas as leituras. As flags do offset 18 e as de bateria velha/ausente nunca foram vistas ativas neste aparelho.
 
-Valores observados do byte completo:
-| Valor hex | Estado |
-|---|---|
-| `0x07` | OL idle |
-| `0x20` | OB (transição inicial — bit5 transitório) |
-| `0x27` | OB DISCHRG |
-| `0x34` | OL CHRG |
-| `0x3a` | OL CHRG (carga após descarga total) |
-| `0x00` | OB DISCHRG (firmware zerou flags — detectado por input.voltage) |
+Como reserva, o bridge também considera em bateria quando `input.voltage < 187V`, e `LB` quando a carga fica abaixo de 20%.
 
-Bits 0, 1, 2, 3 não decodificados.
+**Offset 29 (`0x9C`)** não consta no `devices.xml`. O bit 4 (`0x10`) apareceu ativo durante a carga e só é usado para `CHRG`. O bit 5 não indica bateria: em 30/12/2026 o byte ficou em `0x00` durante a queda e foi a `0x22` com a rede já de volta. Por isso não é mais usado.
 
 ---
 
 ## Sequência de validação experimental (30/04/2026)
+
+> Temperatura e tensão de saída recalculadas a partir dos mesmos frames com o mapa oficial.
 
 ### Teste 1 — OL idle com Bitaxe Gamma (37.4W)
 
@@ -120,8 +130,8 @@ Frame: aa21000c0000bef3ff0008c8d2090935f70000018282019c1900d3060e07d1
 Output:
   battery.charge: 100
   input.voltage:  224
-  output.voltage: 223
-  ups.temperature: 25
+  output.voltage: 116
+  ups.temperature: 53
   ups.load: 9
   ups.status: OL
 ```
@@ -133,8 +143,8 @@ Frame: aa21000c0000bef3e800f9bb060b0d3a0048000086c000a0160006060e27cf
 Output:
   battery.charge: 91
   input.voltage:  6
-  output.voltage: 221  (mantida pela bateria!)
-  ups.temperature: 22
+  output.voltage: 115  (mantida pela bateria!)
+  ups.temperature: 58
   ups.load: 13
   ups.status: OB DISCHRG
 ```
@@ -146,8 +156,8 @@ Frame: aa21000c0000bef3d800f8ba060b0d4100480000c2c001a0160006060e27d0
 Output:
   battery.charge: 85  (-6% em 5 min)
   input.voltage:  6
-  output.voltage: 222
-  ups.temperature: 22
+  output.voltage: 115
+  ups.temperature: 65
   ups.load: 13
   ups.status: OB DISCHRG
 ```
@@ -159,8 +169,8 @@ Frame: aa21000c0000bef3d500f6c2d40909420000000182e201a11900d5060e34d1
 Output:
   battery.charge: 84
   input.voltage:  226
-  output.voltage: 223
-  ups.temperature: 25
+  output.voltage: 116
+  ups.temperature: 66
   ups.load: 9
   ups.status: OL CHRG
 ```

@@ -7,11 +7,13 @@
 [Unit]
 Description=Ragtech Easy Pro 1200VA → NUT bridge
 Documentation=https://github.com/gabrielscheffer/ragtech
-After=multi-user.target
+# Não usar After=multi-user.target: atrasa o início até todos os guests subirem
+# e cria um ciclo com o nut.target, que o systemd quebra descartando um serviço.
 Before=nut-driver@ragtech.service
 
-# Aguarda o /dev/ups0 estar disponível (criado pelo udev)
-Requires=dev-ups0.device
+# Aguarda o /dev/ups0 (criado pelo udev). Wants, e não Requires: se o nobreak
+# demorar a aparecer, o bridge inicia assim mesmo e fica tentando abrir a porta.
+Wants=dev-ups0.device
 After=dev-ups0.device
 
 [Service]
@@ -28,6 +30,9 @@ ExecStart=/usr/local/bin/ragtech-nut.py \
     --baud 2560 \
     --data-file /var/lib/nut/ragtech.dev \
     --interval 5
+
+# Com o bridge parado, o arquivo congelado faria o NUT repetir o último estado.
+ExecStopPost=/bin/rm -f /var/lib/nut/ragtech.dev
 
 Restart=on-failure
 RestartSec=10s
