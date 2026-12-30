@@ -150,6 +150,15 @@ class Daemon(unittest.TestCase):
         historico = self.rodar([OL] + [erro] * 20)
         self.assertIsNone(historico[-1][1])
 
+    def test_historico_registra_so_a_queda(self):
+        with mock.patch.object(bridge.logging, "info") as info:
+            self.rodar([OL, OB, OB_5MIN, OL_CHRG, OL])
+        linhas = [c.args[0] % c.args[1:] for c in info.call_args_list][1:]
+        self.assertEqual(len(linhas), 3)
+        self.assertIn("BATERIA t=0s status=OB+DISCHRG carga=91% vbat=12.5V", linhas[0])
+        self.assertIn("BATERIA t=5s status=OB+DISCHRG carga=85%", linhas[1])
+        self.assertEqual(linhas[2], "REDE DE VOLTA após 10s em bateria")
+
 
 if __name__ == "__main__":
     unittest.main()

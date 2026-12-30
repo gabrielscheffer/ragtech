@@ -203,6 +203,18 @@ upsc ragtech@localhost | grep ups.status
 
 ---
 
+## Histórico das quedas
+
+Em bateria, o bridge registra cada leitura no journal (tempo, carga, tensão da bateria, temperatura, consumo e frame bruto):
+
+```bash
+journalctl -u ragtech-nut | grep -E "BATERIA|REDE DE VOLTA"
+```
+
+Quando há um shutdown de verdade, o `proxmox-graceful-shutdown.sh` copia as últimas 6 horas para um arquivo próprio em `/var/log/nut-quedas/`, que não é apagado pela rotação do journal.
+
+---
+
 ## Troubleshooting
 
 ### `/dev/ups0` não existe

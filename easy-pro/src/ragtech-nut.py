@@ -143,7 +143,7 @@ def parse_frame(data: bytes) -> dict | None:
         "device.mfr": "Ragtech",
         "device.model": "NEP 1200 USB-TI BL (4162)",
         "driver.name": "ragtech-nut.py",
-        "driver.version": "1.1.0",
+        "driver.version": "1.2.0",
         "_raw.frame": data.hex(),
     }
 
@@ -188,6 +188,7 @@ def run_daemon(
 
     last_ok = time.monotonic()
     stale = False
+    battery_since = None
 
     while True:
         try:
@@ -200,6 +201,30 @@ def run_daemon(
                         if stale:
                             logging.info("Comunicação com o nobreak restaurada")
                             stale = False
+
+                        # Histórico da descarga: fica no journal e o script de
+                        # shutdown copia para /var/log/nut-quedas.
+                        if "OB" in metrics["ups.status"].split():
+                            if battery_since is None:
+                                battery_since = last_ok
+                            logging.info(
+                                "BATERIA t=%ds status=%s carga=%d%% vbat=%.1fV vin=%dV "
+                                "vout=%dV temp=%dC load=%d%% frame=%s",
+                                last_ok - battery_since,
+                                metrics["ups.status"].replace(" ", "+"),
+                                metrics["battery.charge"],
+                                metrics["battery.voltage"],
+                                metrics["input.voltage"],
+                                metrics["output.voltage"],
+                                metrics["ups.temperature"],
+                                metrics["ups.load"],
+                                metrics["_raw.frame"],
+                            )
+                        elif battery_since is not None:
+                            logging.info(
+                                "REDE DE VOLTA após %ds em bateria", last_ok - battery_since
+                            )
+                            battery_since = None
                     elif time.monotonic() - last_ok > stale_after:
                         break  # reabre a porta; o descarte do arquivo é feito abaixo
                     time.sleep(interval)
